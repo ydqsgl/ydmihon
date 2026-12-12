@@ -7,6 +7,8 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.zh.cavporn.Cavporn
+import eu.kanade.tachiyomi.extension.zh.cg57.Cg57
+import eu.kanade.tachiyomi.extension.zh.chengguo.Chengguo
 import eu.kanade.tachiyomi.extension.zh.chigua.Chigua
 import eu.kanade.tachiyomi.extension.zh.hsck.Hsck
 import eu.kanade.tachiyomi.extension.zh.huangvideo.HuangVideo
@@ -97,6 +99,8 @@ class AndroidSourceManager(
                         Pinse91(),
                         Siwa(),
                         Sexkbj(),
+                        Cg57(),
+                        Chengguo(),
                     ).forEach { source ->
                         try {
                             mutableMap[source.id] = source
