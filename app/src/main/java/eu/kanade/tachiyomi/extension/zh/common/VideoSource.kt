@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.asJsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Headers
@@ -171,12 +172,22 @@ abstract class VideoSource(
      */
     protected open val probePath: String get() = "/"
 
+    /**
+     * Probes one host.
+     *
+     * Catches [Throwable], not just [Exception]: probing runs on a background coroutine while the
+     * user browses some other source, so anything escaping here — a broken regex in a parser's
+     * static initialiser surfaces as [ExceptionInInitializerError], an `Error` — would take the
+     * whole process down instead of just marking this mirror dead.
+     */
     private suspend fun pingDomain(domain: String): Boolean = try {
         val path = probePath
         val url = if (path == "/") "$domain/" else VideoSourceSupport.resolveUrl(domain, path)
         val html = fetchText(url)
         isListingHtml(html) || isListingHtml(VideoSourceSupport.decodeWrappedPage(html))
-    } catch (_: Exception) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
         false
     }
 
@@ -260,7 +271,7 @@ abstract class VideoSource(
 
     private suspend fun getListingPage(url: String, kind: String, page: Int, search: Boolean): MangasPage {
         val document = fetchDocument(url)
-        val items = parseListing(document, page)
+        val items = guardingSource { parseListing(document, page) }
 
         val mangas = items.map { item ->
             SManga.create().apply {
@@ -299,7 +310,7 @@ abstract class VideoSource(
     ): SMangaUpdate {
         val url = getMangaUrl(manga)
         val document = fetchDocument(url)
-        val details = parseDetails(document, manga)
+        val details = guardingSource { parseDetails(document, manga) }
 
         val entry = SManga.create().apply {
             this.url = manga.url
@@ -342,11 +353,11 @@ abstract class VideoSource(
         val url = getChapterUrl(chapter)
         val document = fetchDocument(url)
 
-        parseGalleryPages(document)?.let { images ->
+        guardingSource { parseGalleryPages(document) }?.let { images ->
             return images.mapIndexed { index, imageUrl -> Page(index, imageUrl = imageUrl) }
         }
 
-        val videoUrl = resolveVideoUrl(document, url)
+        val videoUrl = guardingSource { resolveVideoUrl(document, url) }
         if (videoUrl.isNullOrBlank()) {
             throw VideoUnavailableException()
         }
@@ -368,6 +379,24 @@ abstract class VideoSource(
     protected open suspend fun parseGalleryPages(document: Document): List<String>? = null
 
     // ============================== Helpers ==============================
+
+    /**
+     * Runs a parser callback, converting a JVM [Error] thrown inside a source into an ordinary
+     * source error.
+     *
+     * The app reports [Exception]s from a source as a "source error" and carries on, but an
+     * `Error` — a broken regex in a parser's static initialiser becomes
+     * [ExceptionInInitializerError], and every later touch becomes `NoClassDefFoundError` — is
+     * not caught anywhere and would kill the process. A single broken site must not do that, so
+     * it is rethrown as [IllegalStateException] and shown like any other source failure.
+     */
+    private suspend fun <T> guardingSource(block: suspend () -> T): T = try {
+        block()
+    } catch (e: OutOfMemoryError) {
+        throw e
+    } catch (e: Error) {
+        throw IllegalStateException("源内部错误：${e::class.java.simpleName}", e)
+    }
 
     /** Makes a site-relative path absolute against the mirror currently in use. */
     protected fun absolute(href: String): String {

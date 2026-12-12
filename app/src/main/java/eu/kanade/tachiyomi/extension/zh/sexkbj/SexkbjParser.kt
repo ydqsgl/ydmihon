@@ -135,6 +135,8 @@ internal object SexkbjParser {
         return urls.firstOrNull { it.contains(".m3u8") } ?: urls.firstOrNull { it.contains("/master") }
     }
 
-    private val LINKS_BLOCK = Regex("""links\s*=\s*\{([^}]*)}""")
+    // Braces go in character classes: Android's ICU engine rejects a bare "}" that is not part of
+    // a quantifier, while java.util.regex (and therefore the unit tests) accepts it.
+    private val LINKS_BLOCK = Regex("""links\s*=\s*[{]([^}]*)[}]""")
     private val LINK_URL = Regex(""""([^"]+?)"""")
 }

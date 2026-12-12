@@ -214,6 +214,8 @@ internal object SiwaParser {
     }
 
     private val PLAYER_CALL = Regex("""loadPlayer\s*\([^,]+,\s*"([^"]+)"\s*,\s*"([^"]*)"""")
-    private val LINKS_BLOCK = Regex("""links\s*=\s*\{([^}]*)}""")
+    // Braces go in character classes: Android's ICU engine rejects a bare "}" that is not part of
+    // a quantifier, while java.util.regex (and therefore the unit tests) accepts it.
+    private val LINKS_BLOCK = Regex("""links\s*=\s*[{]([^}]*)[}]""")
     private val LINK_URL = Regex(""""([^"]+?)"""")
 }
