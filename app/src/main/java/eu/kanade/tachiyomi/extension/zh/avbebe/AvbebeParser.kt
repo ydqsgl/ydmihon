@@ -109,6 +109,20 @@ internal object AvbebeParser {
 
     // ============================== Playback ==============================
 
+    private val ARCHIVE_ID = Regex("""/archives/(\d+)""")
+
+    /**
+     * Builds the playable URL directly from the post slug.
+     *
+     * Every Avbebe clip is served from `52cute.com/acg/watch/<post id>/video.m3u8`, and that id is
+     * the number in the chapter's `/archives/<id>` URL. This does not depend on the Flowplayer
+     * markup at all, so it keeps playback working when the site changes its player template.
+     */
+    fun streamUrlFor(chapterUrl: String): String? {
+        val id = ARCHIVE_ID.find(chapterUrl)?.groupValues?.get(1) ?: return null
+        return "https://52cute.com/acg/watch/$id/video.m3u8"
+    }
+
     /**
      * Reads the first source out of FV Flowplayer's `data-item` blob.
      *

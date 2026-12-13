@@ -65,4 +65,19 @@ class AvbebeParserTest {
     fun `a listing page has no playlist`() {
         AvbebeParser.parseStream(page("listing.html")) shouldBe null
     }
+
+    @Test
+    fun `stream url is built from the post id in the chapter url`() {
+        AvbebeParser.streamUrlFor("/archives/47001") shouldBe
+            "https://52cute.com/acg/watch/47001/video.m3u8"
+        AvbebeParser.streamUrlFor("https://avbebe.com/archives/6839") shouldBe
+            "https://52cute.com/acg/watch/6839/video.m3u8"
+        AvbebeParser.streamUrlFor("https://avbebe.com/archives/47193?x=1") shouldBe
+            "https://52cute.com/acg/watch/47193/video.m3u8"
+    }
+
+    @Test
+    fun `a non post chapter has no constructed stream url`() {
+        AvbebeParser.streamUrlFor("https://avbebe.com/") shouldBe null
+    }
 }

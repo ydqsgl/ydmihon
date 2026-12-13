@@ -72,8 +72,14 @@ class Avbebe : VideoSource(
 
     // ============================== Playback ==============================
 
-    override suspend fun resolveVideoUrl(document: Document, chapterUrl: String): String? =
-        AvbebeParser.parseStream(document) ?: throw VideoUnavailableException("播放地址解析失败")
+    override suspend fun resolveVideoUrl(document: Document, chapterUrl: String): String? {
+        // Derive the stream from the post id first: this path is stable even when the Flowplayer
+        // markup changes, and the reader always gives us the chapter URL. Fall back to parsing the
+        // page's data-item for the odd clip hosted somewhere else.
+        return AvbebeParser.streamUrlFor(chapterUrl)
+            ?: AvbebeParser.parseStream(document)
+            ?: throw VideoUnavailableException("播放地址解析失败")
+    }
 
     private fun String.encodeURL(): String =
         URLEncoder.encode(this, "UTF-8").replace("+", "%20")
