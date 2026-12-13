@@ -2,9 +2,11 @@ package eu.kanade.tachiyomi.extension.zh.avbebe
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -115,24 +117,85 @@ internal object AvbebeParser {
      * no HLS one.
      */
     fun parseStream(document: Document): String? {
-        val holder = document.selectFirst("div[id^=wpfp_]") ?: return null
-        val raw = holder.attr("data-item").trim()
-        if (raw.isEmpty()) return null
-
-        val sources = runCatching {
-            val root = json.parseToJsonElement(raw).jsonObject
-            (root["sources"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-        }.getOrElse { return null }
-
-        val urls = sources.mapNotNull { source ->
-            val src = (source["src"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            val type = (source["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            src.takeIf { it.isNotEmpty() }?.let { it to type }
+        // The site regenerates the `wpfp_<hash>` id on every deployment, so do not depend on the
+        // exact prefix: any element carrying `data-item` can hold a Flowplayer playlist. Some posts
+        // embed more than one player (main source plus a backup stream), hence the flatMap.
+        val playlists = document.select("[data-item]").mapNotNull { element ->
+            val raw = normalizeJson(element.attr("data-item"))
+            if (raw.isEmpty()) null else parsePlaylist(raw)
         }
 
+        // Prefer an HLS source across all players; a plain mp4 is only a fallback.
+        val urls = playlists.flatten()
         return urls.firstOrNull { it.second.contains("mpegurl", ignoreCase = true) }?.first
             ?: urls.firstOrNull()?.first
+            ?: parseStreamFromRawHtml(document)
     }
+
+    /** jsoup normally decodes entities, but a double-escaped attribute can still arrive raw. */
+    private fun normalizeJson(raw: String): String = raw.trim()
+        .let { if (it.contains("&quot;")) it.replace("&quot;", "\"") else it }
+        .let { if (it.contains("\\/")) it.replace("\\/", "/") else it }
+        .let { if (it.startsWith("{") || it.startsWith("[")) it else "" }
+
+    private fun parsePlaylist(raw: String): List<Pair<String, String>> {
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
+
+        // FV Flowplayer uses `sources`, but the same blob is also seen as `playlist` / `video`
+        // depending on the plugin version. Collect all of them instead of assuming one shape.
+        val blobs = sequenceOf(root) + descendants(root)
+        return blobs.flatMap { element ->
+            sequenceOf("sources", "playlist", "videos", "items")
+                .asSequence()
+                .mapNotNull { element.objOrNull()?.get(it) }
+                .flatMap { node -> asSourceList(node).asSequence() + sequenceOf(node) }
+                .mapNotNull { source -> sourceToUrl(source) }
+        }.distinct().toList()
+    }
+
+    private fun descendants(root: JsonElement): Sequence<JsonElement> = sequence {
+        when (root) {
+            is JsonObject -> root.values.forEach { value ->
+                yield(value)
+                yieldAll(descendants(value))
+            }
+            is JsonArray -> root.forEach { value ->
+                yield(value)
+                yieldAll(descendants(value))
+            }
+            else -> Unit
+        }
+    }
+
+    private fun asSourceList(node: JsonElement): List<JsonElement> = when (node) {
+        is JsonArray -> node.toList()
+        is JsonObject -> when {
+            node.containsKey("sources") -> asSourceList(node.getValue("sources"))
+            node.containsKey("src") -> listOf(node)
+            else -> emptyList()
+        }
+        else -> emptyList()
+    }
+
+    private fun sourceToUrl(source: JsonElement): Pair<String, String>? {
+        val obj = source.objOrNull() ?: return null
+        val src = (obj["src"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.startsWith("http", ignoreCase = true) && it.contains(".") }
+            ?: return null
+        val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        return src to type
+    }
+
+    /** Last resort: the m3u8 sometimes sits in an inline script or a data attribute of its own. */
+    private fun parseStreamFromRawHtml(document: Document): String? {
+        val html = document.toString().replace("\\/", "/").replace("&quot;", "\"")
+        val pattern = Regex("""https?://[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?""")
+        return pattern.find(html)?.value
+            ?.replace("\\u002F", "/", ignoreCase = true)
+            ?.takeIf { it.startsWith("http") }
+    }
+
+    private fun JsonElement.objOrNull(): JsonObject? = this as? JsonObject
 
     private val json = Json { isLenient = true; ignoreUnknownKeys = true }
 }

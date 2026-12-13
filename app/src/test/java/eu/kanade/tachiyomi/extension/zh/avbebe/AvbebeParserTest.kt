@@ -41,6 +41,27 @@ class AvbebeParserTest {
     }
 
     @Test
+    fun `playback works on the current page fetched with the app user agent`() {
+        val url = AvbebeParser.parseStream(page("detail_appua.html"))
+
+        url shouldBe "https://52cute.com/acg/watch/47001/video.m3u8"
+    }
+
+    @Test
+    fun `playback works on the page served to the phone`() {
+        val url = AvbebeParser.parseStream(page("detail_device.html"))
+
+        url shouldBe "https://52cute.com/acg/watch/47001/video.m3u8"
+    }
+
+    @Test
+    fun `playback reads the first of several embedded players`() {
+        val url = AvbebeParser.parseStream(page("detail_multi.html"))
+
+        url shouldBe "https://52cute.com/acg/watch/6839/video.m3u8"
+    }
+
+    @Test
     fun `a listing page has no playlist`() {
         AvbebeParser.parseStream(page("listing.html")) shouldBe null
     }
