@@ -80,4 +80,23 @@ class AvbebeParserTest {
     fun `a non post chapter has no constructed stream url`() {
         AvbebeParser.streamUrlFor("https://avbebe.com/") shouldBe null
     }
+
+    @Test
+    fun `an AI drama post points at an embedded player iframe`() {
+        val iframe = AvbebeParser.iframeUrl(page("detail_iframe.html"))
+
+        iframe shouldBe "https://play.52cute.com/e/XGUPUsjMCP"
+        // Ordinary posts have no such iframe.
+        AvbebeParser.iframeUrl(page("detail.html")) shouldBe null
+    }
+
+    @Test
+    fun `the signed m3u8 is read from the iframe player page`() {
+        val html = javaClass.getResourceAsStream("/avbebe/iframe_player.html")!!
+            .bufferedReader().readText()
+        val url = AvbebeParser.streamFromIframe(html)
+
+        url!! shouldStartWith "https://pb.52cute.com/v/XGUPUsjMCP/"
+        url shouldContain "index.m3u8"
+    }
 }

@@ -112,16 +112,27 @@ internal object AvbebeParser {
     private val ARCHIVE_ID = Regex("""/archives/(\d+)""")
 
     /**
-     * Builds the playable URL directly from the post slug.
-     *
-     * Every Avbebe clip is served from `52cute.com/acg/watch/<post id>/video.m3u8`, and that id is
-     * the number in the chapter's `/archives/<id>` URL. This does not depend on the Flowplayer
-     * markup at all, so it keeps playback working when the site changes its player template.
+     * Builds the playable URL for ordinary posts straight from the `/archives/<id>` slug: their
+     * stream is always `52cute.com/acg/watch/<id>/video.m3u8`. AI-drama posts use an iframe instead.
      */
     fun streamUrlFor(chapterUrl: String): String? {
         val id = ARCHIVE_ID.find(chapterUrl)?.groupValues?.get(1) ?: return null
         return "https://52cute.com/acg/watch/$id/video.m3u8"
     }
+
+    private val IFRAME_SRC = Regex("""iframe[^>]*src=["'](https://play\.52cute\.com/e/[^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val SOURCE_SRC = Regex("""<source[^>]*src=["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Returns the embedded player URL for AI-drama posts, which use an iframe instead of the
+     * Flowplayer `data-item`. The iframe page then carries the signed m3u8 in a `<source>` tag.
+     */
+    fun iframeUrl(document: Document): String? =
+        IFRAME_SRC.find(document.toString())?.groupValues?.get(1)
+
+    /** Reads the signed HLS URL out of the iframe player page. */
+    fun streamFromIframe(html: String): String? =
+        SOURCE_SRC.find(html)?.groupValues?.get(1)
 
     /**
      * Reads the first source out of FV Flowplayer's `data-item` blob.

@@ -3,6 +3,8 @@ package eu.kanade.tachiyomi.extension.zh.avbebe
 import eu.kanade.tachiyomi.extension.zh.common.CategoryFilter
 import eu.kanade.tachiyomi.extension.zh.common.VideoSource
 import eu.kanade.tachiyomi.extension.zh.common.VideoUnavailableException
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
 import org.jsoup.nodes.Document
@@ -73,9 +75,19 @@ class Avbebe : VideoSource(
     // ============================== Playback ==============================
 
     override suspend fun resolveVideoUrl(document: Document, chapterUrl: String): String? {
-        // Derive the stream from the post id first: this path is stable even when the Flowplayer
-        // markup changes, and the reader always gives us the chapter URL. Fall back to parsing the
-        // page's data-item for the odd clip hosted somewhere else.
+        // AI-drama posts embed a signed player iframe (play.52cute.com/e/<code>) instead of the
+        // Flowplayer data-item. The iframe page carries a signed, time-limited m3u8 in a <source>
+        // tag, so follow it here; the streamUrlFor shortcut below yields a 404 for these posts.
+        val iframe = AvbebeParser.iframeUrl(document)
+        if (!iframe.isNullOrBlank()) {
+            val stream = runCatching {
+                val response = client.newCall(GET(iframe, requestHeaders())).await()
+                response.use { AvbebeParser.streamFromIframe(it.body.string()) }
+            }.getOrNull()
+            if (!stream.isNullOrBlank()) return stream
+        }
+
+        // Ordinary posts: the stream id equals the post id in the URL.
         return AvbebeParser.streamUrlFor(chapterUrl)
             ?: AvbebeParser.parseStream(document)
             ?: throw VideoUnavailableException("播放地址解析失败")
