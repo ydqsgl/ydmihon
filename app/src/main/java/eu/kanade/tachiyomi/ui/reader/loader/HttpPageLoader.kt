@@ -42,7 +42,13 @@ internal class HttpPageLoader(
      * otherwise fallbacks to network.
      */
     override suspend fun getPages(): List<ReaderPage> {
-        val pages = chapterCache.getPageList(chapter.chapter)
+        // Video pages carry playback URLs that are signed or otherwise short-lived (the reader
+        // caches lists for an hour), so a cached list would keep replaying an expired URL as a
+        // "视频地址无效或已过期" player error. Re-resolving them on every open is one cheap page
+        // fetch, so cached lists are ignored for video pages.
+        val cached = chapterCache.getPageList(chapter.chapter)
+            ?.takeUnless { pages -> pages.any { it.videoUrl != null } }
+        val pages = cached
             ?: source.getPageList(chapter.chapter.toSChapter())
         return pages.mapIndexed { index, page ->
             // Don't trust sources and use our own indexing
@@ -105,8 +111,10 @@ internal class HttpPageLoader(
         scope.cancel()
         downloadJobs.clear()
 
-        // Cache current page list progress for online chapters to allow a faster reopen
-        chapter.pages?.let { pages ->
+        // Cache current page list progress for online chapters to allow a faster reopen.
+        // Video pages are excluded: their playback URLs are signed or rotating, and replaying a
+        // cached one fails the player long before the cache's own TTL would expire.
+        chapter.pages?.takeUnless { pages -> pages.any { it.videoUrl != null } }?.let { pages ->
             appScope.launch(Dispatchers.IO) {
                 try {
                     // Convert to pages without reader information
