@@ -7,6 +7,13 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.zh.cavporn.Cavporn
+import eu.kanade.tachiyomi.extension.zh.avbebe.Avbebe
+import eu.kanade.tachiyomi.extension.zh.crdjai.Crdjai
+import eu.kanade.tachiyomi.extension.zh.dongman91.Dongman91
+import eu.kanade.tachiyomi.extension.zh.duanju.Duanju
+import eu.kanade.tachiyomi.extension.zh.huangdou.Huangdou
+import eu.kanade.tachiyomi.extension.zh.yeshe.Yeshe
+import eu.kanade.tachiyomi.extension.zh.ignitedrama.Ignitedrama
 import eu.kanade.tachiyomi.extension.zh.cg57.Cg57
 import eu.kanade.tachiyomi.extension.zh.chengguo.Chengguo
 import eu.kanade.tachiyomi.extension.zh.chigua.Chigua
@@ -101,6 +108,13 @@ class AndroidSourceManager(
                         Sexkbj(),
                         Cg57(),
                         Chengguo(),
+                        Avbebe(),
+                        Crdjai(),
+                        Dongman91(),
+                        Duanju(),
+                        Huangdou(),
+                        Yeshe(),
+                        Ignitedrama(),
                     ).forEach { source ->
                         try {
                             mutableMap[source.id] = source

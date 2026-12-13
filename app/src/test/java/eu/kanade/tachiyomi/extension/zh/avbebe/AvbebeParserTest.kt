@@ -1,0 +1,47 @@
+package eu.kanade.tachiyomi.extension.zh.avbebe
+
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldStartWith
+import org.jsoup.Jsoup
+import org.junit.jupiter.api.Test
+
+class AvbebeParserTest {
+
+    private fun page(name: String) =
+        Jsoup.parse(javaClass.getResourceAsStream("/avbebe/$name")!!.bufferedReader().readText())
+
+    private fun absolute(href: String) =
+        if (href.startsWith("http")) href else "https://avbebe.com$href"
+
+    @Test
+    fun `listing yields posts with lazy-loaded covers`() {
+        val items = AvbebeParser.parseListing(page("listing.html"), ::absolute)
+
+        items.size shouldBe 5
+        val first = items.first()
+        first.url shouldBe "https://avbebe.com/archives/47001"
+        first.title shouldContain "美麗女将"
+        first.thumbnailUrl!! shouldStartWith "https://avbebe.com/wp-content/uploads/"
+    }
+
+    @Test
+    fun `details reads the post header`() {
+        val details = AvbebeParser.parseDetails(page("detail.html"))
+
+        details.title shouldContain "美麗女将"
+        details.thumbnailUrl!! shouldStartWith "https://"
+    }
+
+    @Test
+    fun `playback reads the flowplayer playlist`() {
+        val url = AvbebeParser.parseStream(page("detail.html"))
+
+        url shouldBe "https://52cute.com/acg/watch/47001/video.m3u8"
+    }
+
+    @Test
+    fun `a listing page has no playlist`() {
+        AvbebeParser.parseStream(page("listing.html")) shouldBe null
+    }
+}

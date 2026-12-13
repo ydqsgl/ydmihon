@@ -40,8 +40,12 @@ class Chengguo : VideoSource(
         return if (slug.isEmpty()) "$baseUrl/" else "$baseUrl/$slug"
     }
 
+    /**
+     * Search is a path segment (`/search/<keyword>`), not a query string: `?q=` is accepted but
+     * ignored, which is why every keyword used to come back as the plain home page.
+     */
     override fun searchUrlFor(keyword: String, page: Int): String =
-        "$baseUrl/search?q=${keyword.encodeURL()}"
+        "$baseUrl/search/${keyword.encodeURL()}"
 
     override fun getFilterList(): FilterList = FilterList(CategoryFilter(LABELS, SLUGS))
 

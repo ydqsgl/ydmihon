@@ -61,6 +61,17 @@ class ChengguoParserTest {
     }
 
     @Test
+    fun `search results are real drama cards`() {
+        // `/search/<keyword>` is the site's working route; `?q=` is silently ignored and returns
+        // the home page, which is the bug this fixture guards against.
+        val items = ChengguoParser.parseListing(document("search.html"), ::absolute)
+
+        items.size shouldBeGreaterThan 0
+        items.forEach { it.url shouldContain "/drama/" }
+        items.first().title.length shouldBeGreaterThan 2
+    }
+
+    @Test
     fun `play page yields the playlist from the nuxt payload`() {
         val stream = ChengguoParser.parseStream(document("play.html"))
 
