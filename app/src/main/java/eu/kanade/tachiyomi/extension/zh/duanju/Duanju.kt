@@ -31,15 +31,16 @@ class Duanju : VideoSource(
     override val supportsLatest = true
 
     /**
-     * Some networks resolve duanju.one to 127.0.0.1, so every request fails before TLS. Pin the
-     * Cloudflare A records returned by DNS-over-HTTPS for this host only; all other hosts keep
-     * using the system resolver. Verified by fetching the home page with `--resolve` (HTTP 200).
+     * Some networks resolve `duanju.one` and `cdn.duanju.one` (the mp4 host the playback
+     * redirector hands out) to 127.0.0.1, so every request fails before TLS. Pin the Cloudflare A
+     * records returned by DNS-over-HTTPS for this zone only; all other hosts keep using the system
+     * resolver. Verified by fetching the home page with `--resolve` (HTTP 200).
      */
     private val pinnedClient: OkHttpClient by lazy {
         network.client.newBuilder()
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> =
-                    if (hostname.equals("duanju.one", ignoreCase = true)) {
+                    if (hostname.equals("duanju.one", true) || hostname.endsWith(".duanju.one")) {
                         DUANJU_IPS.map { InetAddress.getByName(it) }
                     } else {
                         Dns.SYSTEM.lookup(hostname)

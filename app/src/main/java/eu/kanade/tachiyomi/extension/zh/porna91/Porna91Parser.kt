@@ -42,15 +42,20 @@ internal object Porna91Parser {
     }
 
     fun isListing(html: String): Boolean =
-        html.contains("video-item") && html.contains("/comic/index/detail")
+        html.contains("video-item") &&
+            (html.contains("/comic/index/detail") || html.contains("/comic/index/avdetail"))
 
     fun parseListing(document: Document, absoluteUrl: (String) -> String): List<ListingItem> {
         return document.select("div.video-item").mapNotNull { item ->
-            val anchor = item.selectFirst("a[href*=\"/comic/index/detail\"]") ?: return@mapNotNull null
+            // The site's 2026 redesign renamed the detail path to `/comic/index/avdetail` and moved
+            // the title into an `h2.line-clamp-2`; both shapes must keep parsing.
+            val anchor = item.selectFirst("a[href*=\"/comic/index/detail\"]")
+                ?: item.selectFirst("a[href*=\"/comic/index/avdetail\"]")
+                ?: return@mapNotNull null
             val href = anchor.attr("href").trim()
             if (href.isEmpty()) return@mapNotNull null
 
-            val title = (item.selectFirst("div.line-clamp-2")?.text() ?: anchor.attr("title"))
+            val title = (item.selectFirst(".line-clamp-2")?.text() ?: anchor.attr("title"))
                 .trim()
                 .takeIf { it.isNotEmpty() }
                 ?: return@mapNotNull null
@@ -75,7 +80,7 @@ internal object Porna91Parser {
 
     /** The pager renders the forward link with `rel="next"`; the numeric links do not. */
     fun findNextPageUrl(document: Document, absoluteUrl: (String) -> String): String? {
-        val anchor = document.selectFirst("ul.pager a[rel=next], .pager a[rel=next]")
+        val anchor = document.selectFirst("ul.pager a[rel=next], .pager a[rel=next], a[rel=next]")
             ?: document.select(".pager a, ul.pager a").firstOrNull {
                 it.text().trim() == "下一页" || it.text().trim() == "下一頁"
             }

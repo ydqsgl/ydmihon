@@ -46,7 +46,9 @@ class Siwa : VideoSource(
     }
 
     override fun searchUrlFor(keyword: String, page: Int): String {
-        val base = "$baseUrl/?kw=${keyword.encodeURL()}"
+        // `/search/<query>` is the site's real results page; the `?kw=` form parameter only
+        // drives client-side JS and returns the homepage verbatim to plain HTTP clients.
+        val base = "$baseUrl/search/${keyword.encodeURL()}"
         return if (page <= 1) base else "$base?page=$page"
     }
 

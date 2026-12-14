@@ -42,8 +42,10 @@ class Cg57 : VideoSource(
     }
 
     override fun searchUrlFor(keyword: String, page: Int): String {
+        // The search form posts to `/search/` with a `q` parameter; the old path-style URL
+        // (`/search/<query>`) still renders the page but with an empty result list.
         val query = "?q=${keyword.encodeURL()}"
-        return if (page <= 1) "$baseUrl/search/$query" else "$baseUrl/search/page/$page/$query"
+        return if (page <= 1) "$baseUrl/search/$query" else "$baseUrl/search/?$query&page=$page"
     }
 
     override fun getFilterList(): FilterList = FilterList(CategoryFilter(LABELS, SLUGS))

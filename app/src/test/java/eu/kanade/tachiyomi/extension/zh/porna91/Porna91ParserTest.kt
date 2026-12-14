@@ -109,4 +109,33 @@ class Porna91ParserTest {
 
         playback shouldBe Porna91Parser.Playback.Unavailable("播放地址暂不可用，请稍后重试")
     }
+
+    @Test
+    fun `listing reads the 2026 redesign cards`() {
+        val items = Porna91Parser.parseListing(document("listing_redesign.html"), ::absolute)
+
+        items.shouldNotBeEmpty()
+        // One card on the live page is an ad slot with no title, so 24 markers parse into 23 items.
+        items.size shouldBe 23
+        items.forEach { it.url shouldContain "video_key=" }
+        items.forEach { it.title.isNotBlank() shouldBe true }
+        items.forEach { it.thumbnailUrl.shouldNotBeNull() }
+        items.none { it.thumbnailUrl?.contains("poster_loading") == true } shouldBe true
+    }
+
+    @Test
+    fun `search page of the redesign parses with the same selector`() {
+        val items = Porna91Parser.parseListing(document("search_redesign.html"), ::absolute)
+
+        items.shouldNotBeEmpty()
+        items.forEach { it.url shouldContain "video_key=" }
+    }
+
+    @Test
+    fun `redesign pager exposes the rel-next link`() {
+        val next = Porna91Parser.findNextPageUrl(document("listing_redesign.html"), ::absolute)
+
+        next.shouldNotBeNull()
+        next shouldContain "page=2"
+    }
 }
