@@ -68,9 +68,9 @@ class Chengguo : VideoSource(
             title = details.title.ifBlank { manga.title },
             description = details.description,
             genre = details.genre,
-            // og:image on a drama page is the site's generic share card, so the listing cover is
-            // kept instead of replacing it with a placeholder.
-            thumbnailUrl = null,
+            // og:image on a drama page is the generic share card; the parser reads the real
+            // poster from __NUXT_DATA__ instead.
+            thumbnailUrl = details.thumbnailUrl,
             dateUpload = 0L,
             chapterName = "视频",
             chapters = details.episodes.map { ChapterSpec(url = it.url, name = it.name) },

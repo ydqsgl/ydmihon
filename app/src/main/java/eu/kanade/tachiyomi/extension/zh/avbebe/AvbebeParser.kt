@@ -157,6 +157,19 @@ internal object AvbebeParser {
             ?: parseStreamFromRawHtml(document)
     }
 
+    /**
+     * Every embedded player on the page, as one URL each. Ordinary single-clip posts return one
+     * entry; posts that embed several clips used to be silently reduced to one chapter.
+     */
+    fun streamUrls(document: Document): List<String> =
+        document.select("[data-item]").mapNotNull { element ->
+            val raw = normalizeJson(element.attr("data-item"))
+            if (raw.isEmpty()) return@mapNotNull null
+            val urls = parsePlaylist(raw)
+            urls.firstOrNull { it.second.contains("mpegurl", ignoreCase = true) }?.first
+                ?: urls.firstOrNull()?.first
+        }.distinct()
+
     /** jsoup normally decodes entities, but a double-escaped attribute can still arrive raw. */
     private fun normalizeJson(raw: String): String = raw.trim()
         .let { if (it.contains("&quot;")) it.replace("&quot;", "\"") else it }

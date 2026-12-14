@@ -5,7 +5,10 @@ import eu.kanade.tachiyomi.extension.zh.common.VideoSource
 import eu.kanade.tachiyomi.extension.zh.common.VideoUnavailableException
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
+import java.net.InetAddress
 import java.net.URLEncoder
 
 /**
@@ -26,6 +29,26 @@ class Duanju : VideoSource(
     override val name = "短剧one"
     override val lang = "zh"
     override val supportsLatest = true
+
+    /**
+     * Some networks resolve duanju.one to 127.0.0.1, so every request fails before TLS. Pin the
+     * Cloudflare A records returned by DNS-over-HTTPS for this host only; all other hosts keep
+     * using the system resolver. Verified by fetching the home page with `--resolve` (HTTP 200).
+     */
+    private val pinnedClient: OkHttpClient by lazy {
+        network.client.newBuilder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    if (hostname.equals("duanju.one", ignoreCase = true)) {
+                        DUANJU_IPS.map { InetAddress.getByName(it) }
+                    } else {
+                        Dns.SYSTEM.lookup(hostname)
+                    }
+            })
+            .build()
+    }
+
+    override val client: OkHttpClient get() = pinnedClient
 
     override fun isListingHtml(html: String): Boolean = DuanjuParser.isListing(html)
 
@@ -82,6 +105,8 @@ class Duanju : VideoSource(
         URLEncoder.encode(this, "UTF-8").replace("+", "%20")
 
     companion object {
+        private val DUANJU_IPS = listOf("104.26.7.51", "172.67.69.34", "104.26.6.51")
+
         private val SLUGS = arrayOf(
             "",
             "rankings",

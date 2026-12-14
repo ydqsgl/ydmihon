@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.extension.zh.chengguo
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.jsoup.nodes.Document
@@ -31,6 +33,7 @@ internal object ChengguoParser {
         val title: String,
         val description: String,
         val genre: String?,
+        val thumbnailUrl: String?,
         val episodes: List<Episode>,
     )
 
@@ -38,8 +41,11 @@ internal object ChengguoParser {
 
     // ============================== Listing ==============================
 
-    fun parseListing(document: Document, absoluteUrl: (String) -> String): List<ListingItem> =
-        document.select("article[data-xpch=card-drama]").mapNotNull { card ->
+    fun parseListing(document: Document, absoluteUrl: (String) -> String): List<ListingItem> {
+        // Search results render `<img src="data:image/gif;base64,...">` as a lazy-load placeholder:
+        // the real poster only exists in the Nuxt state. Home/category pages do carry a usable src.
+        val covers = dramaCovers(document)
+        return document.select("article[data-xpch=card-drama]").mapNotNull { card ->
             val anchor = card.selectFirst("a[href^=/drama/]") ?: return@mapNotNull null
             val href = anchor.attr("href").trim()
             if (href.isEmpty()) return@mapNotNull null
@@ -53,17 +59,21 @@ internal object ChengguoParser {
                 .firstOrNull { it.isNotEmpty() }
                 ?: return@mapNotNull null
 
+            val slug = href.removePrefix("/drama/").substringBefore('/').substringBefore('?')
+            val renderedCover = image?.let { it.attr("data-src").ifBlank { it.attr("src") } }
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }
+            // Home/category cards use the site's `/_img/<base64>` proxy (a relative path), while
+            // the Nuxt payload holds the origin CDN URL; both must be made absolute.
+            val cover = renderedCover ?: covers[slug]
+
             ListingItem(
                 url = absoluteUrl(href),
                 title = title,
-                // Covers are served through the site's own `/_img/<base64>` proxy, so they are
-                // relative paths that still have to be made absolute for the image loader.
-                thumbnailUrl = image?.let { it.attr("data-src").ifBlank { it.attr("src") } }
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.let(absoluteUrl),
+                thumbnailUrl = cover?.let(absoluteUrl),
             )
         }.distinctBy { it.url }
+    }
 
     // ============================== Details ==============================
 
@@ -90,6 +100,9 @@ internal object ChengguoParser {
             }
             .distinctBy { it.url }
 
+        val slug = document.location().substringAfter("/drama/")
+            .substringBefore('/').substringBefore('?')
+
         return Details(
             title = title,
             description = description,
@@ -97,9 +110,44 @@ internal object ChengguoParser {
                 ?.attr("content")
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() },
+            // og:image on a drama page is the generic social card; the real poster is in
+            // __NUXT_DATA__ under the drama object's `cover` field.
+            thumbnailUrl = dramaCovers(document)[slug],
             episodes = episodes,
         )
     }
+
+    /**
+     * Reads `slug -> cover` pairs out of Nuxt's devalue payload. The payload is a flat array where
+     * object values are integer references into that array, so [resolve] follows those references.
+     */
+    private fun dramaCovers(document: Document): Map<String, String> {
+        val payload = document.selectFirst("script#__NUXT_DATA__")?.data() ?: return emptyMap()
+        val root = runCatching { Json.parseToJsonElement(payload) as? JsonArray }.getOrNull()
+            ?: return emptyMap()
+        return root.mapNotNull { node ->
+            val obj = node as? JsonObject ?: return@mapNotNull null
+            val slugNode = obj["slug"] ?: return@mapNotNull null
+            val coverNode = obj["cover"] ?: return@mapNotNull null
+            val slug = resolve(root, slugNode)?.stringOrNull() ?: return@mapNotNull null
+            val cover = resolve(root, coverNode)?.stringOrNull() ?: return@mapNotNull null
+            slug to cover
+        }.toMap()
+    }
+
+    private fun resolve(root: JsonArray, value: JsonElement, depth: Int = 0): JsonElement? {
+        if (depth > 6) return null
+        val ref = (value as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            ?: return value.takeIf { it is JsonPrimitive }
+        val target = root.getOrNull(ref) ?: return null
+        return if (depth < 6 && target is JsonPrimitive && target.contentOrNull?.toIntOrNull() != null) {
+            resolve(root, target, depth + 1)
+        } else {
+            target
+        }
+    }
+
+    private fun JsonElement.stringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
 
     // ============================== Playback ==============================
 

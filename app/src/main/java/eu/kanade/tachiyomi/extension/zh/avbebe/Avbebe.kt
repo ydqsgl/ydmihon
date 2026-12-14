@@ -62,6 +62,9 @@ class Avbebe : VideoSource(
 
     override fun parseDetails(document: Document, manga: SManga): DetailsResult {
         val details = AvbebeParser.parseDetails(document)
+        // Some articles embed several players; each one is its own episode instead of being
+        // collapsed into a single "视频" chapter.
+        val streams = AvbebeParser.streamUrls(document)
         return DetailsResult(
             title = details.title.ifBlank { manga.title },
             description = details.description,
@@ -69,12 +72,24 @@ class Avbebe : VideoSource(
             thumbnailUrl = details.thumbnailUrl,
             dateUpload = 0L,
             chapterName = "视频",
+            chapters = if (streams.size > 1) {
+                streams.mapIndexed { index, _ ->
+                    ChapterSpec(url = "${manga.url}#v${index + 1}", name = "第${index + 1}集")
+                }
+            } else {
+                emptyList()
+            },
         )
     }
 
     // ============================== Playback ==============================
 
     override suspend fun resolveVideoUrl(document: Document, chapterUrl: String): String? {
+        // Multi-player posts carry the episode index in the chapter fragment (#v2, #v3, ...).
+        val episode = CHAPTER_INDEX.find(chapterUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val streams = AvbebeParser.streamUrls(document)
+        if (streams.size > 1) return streams.getOrNull(episode - 1) ?: streams.first()
+
         // AI-drama posts embed a signed player iframe (play.52cute.com/e/<code>) instead of the
         // Flowplayer data-item. The iframe page carries a signed, time-limited m3u8 in a <source>
         // tag, so follow it here; the streamUrlFor shortcut below yields a 404 for these posts.
@@ -97,6 +112,8 @@ class Avbebe : VideoSource(
         URLEncoder.encode(this, "UTF-8").replace("+", "%20")
 
     companion object {
+        private val CHAPTER_INDEX = Regex("""#v(\d+)$""")
+
         /** Category paths are percent-encoded on the site, so they are stored in that form. */
         private val SLUGS = arrayOf(
             "",
