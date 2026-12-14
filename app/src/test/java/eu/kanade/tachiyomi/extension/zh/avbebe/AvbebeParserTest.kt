@@ -99,4 +99,37 @@ class AvbebeParserTest {
         url!! shouldStartWith "https://pb.52cute.com/v/XGUPUsjMCP/"
         url shouldContain "index.m3u8"
     }
+
+    private fun live(name: String) = javaClass.getResourceAsStream("/live/$name")!!
+        .bufferedReader().readText()
+
+    @Test
+    fun `live AI drama exposes every episode through the player series payload`() {
+        val detail = org.jsoup.Jsoup.parse(live("avbebe_ai_detail.html"), "https://avbebe.com/")
+        val iframe = AvbebeParser.iframeUrl(detail)
+
+        iframe shouldBe "https://play.52cute.com/e/FlcKratRAn"
+        val series = AvbebeParser.parseSeries(live("avbebe_ai_iframe.html"))
+        series!!.episodes.size shouldBe 12
+        series.episodes.first().id shouldBe "FlcKratRAn"
+        series.episodes.last().number shouldBe 12
+        series.switchUrl shouldBe "https://play.52cute.com/switch"
+        AvbebeParser.switchBody(series.credential, series.episodes[1].id) shouldContain "bF9stVASwE"
+    }
+
+    @Test
+    fun `switch response yields a signed playlist`() {
+        val body = """{"playlist":"https://pb.52cute.com/v/abc/index.m3u8","poster":"https://pb.52cute.com/v/abc/poster.jpg"}"""
+        AvbebeParser.playlistFromSwitch(body) shouldBe "https://pb.52cute.com/v/abc/index.m3u8"
+    }
+
+    @Test
+    fun `live mirror post exposes both embedded players`() {
+        val detail = org.jsoup.Jsoup.parse(live("avbebe_detail.html"), "https://avbebe.com/")
+        val urls = AvbebeParser.iframeUrls(detail)
+
+        urls.size shouldBe 2
+        urls.first() shouldBe "https://swishsrv.com/e/o8zpgoze0u32"
+        urls.last() shouldBe "https://swishsrv.com/e/7om5ffdt04nl"
+    }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +51,24 @@ class VideoViewer(private val activity: ReaderActivity) : Viewer {
         val currentPage = pages.getOrNull(currentIndex)
         val videoUrl = currentPage?.videoUrl
 
+        // 短剧one hands out a signed redirect that 302s to a Cloudflare-challenged CDN. Only the
+        // in-app WebView shares its cookies with ExoPlayer, so an external browser cannot clear it.
+        val needsCfCheck = remember(videoUrl) {
+            val host = videoUrl?.toHttpUrlOrNull()?.host.orEmpty()
+            host.equals("duanju.one", ignoreCase = true) || host.endsWith(".duanju.one", ignoreCase = true)
+        }
+        var cfCheckOpened = remember(videoUrl) { mutableStateOf(false) }
+
+        LaunchedEffect(errorMessage, videoUrl) {
+            val message = errorMessage ?: return@LaunchedEffect
+            if (needsCfCheck && !cfCheckOpened.value && message.contains("HTTP")) {
+                cfCheckOpened.value = true
+                activity.openChapterInWebView()
+                errorMessage = null
+                retryCount++
+            }
+        }
+
         // The site's CDN rejects requests without a matching Referer/UA. 123AV serves its playlist
         // from a rotating CDN that expects the embed origin instead of the catalogue origin; every
         // other source keeps the plain chapter origin (see [PlaybackReferer]).
@@ -86,10 +105,22 @@ class VideoViewer(private val activity: ReaderActivity) : Viewer {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = msg,
+                            text = if (needsCfCheck) "$msg\n短剧one 的视频 CDN 需要人机验证，请在内置浏览器中完成" else msg,
                             color = Color.White,
                             textAlign = TextAlign.Center,
                         )
+                        if (needsCfCheck) {
+                            Button(
+                                onClick = {
+                                    activity.openChapterInWebView()
+                                    errorMessage = null
+                                    retryCount++
+                                },
+                                modifier = Modifier.padding(top = 16.dp),
+                            ) {
+                                Text("打开内置浏览器验证")
+                            }
+                        }
                         Button(
                             onClick = {
                                 errorMessage = null

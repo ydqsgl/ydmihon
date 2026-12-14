@@ -322,7 +322,10 @@ abstract class VideoSource(
             update_strategy = eu.kanade.tachiyomi.source.model.UpdateStrategy.ONLY_FETCH_ONCE
         }
 
-        val chapterSpecs = details.chapters.ifEmpty {
+        // Some episode lists only exist behind a second request (an embedded player, an API
+        // call...). Sources can fill them here without duplicating the SMangaUpdate plumbing.
+        val extra = guardingSource { extraChapters(document, manga, details) }
+        val chapterSpecs = details.chapters.ifEmpty { extra }.ifEmpty {
             listOf(ChapterSpec(manga.url, details.chapterName))
         }
 
@@ -336,6 +339,17 @@ abstract class VideoSource(
             },
         )
     }
+
+    /**
+     * Optional second-stage chapter discovery. Called from [getMangaUpdate] only when the source
+     * needs a network request to learn the episode list; the document is the already-fetched
+     * details page.
+     */
+    protected open suspend fun extraChapters(
+        document: Document,
+        manga: SManga,
+        details: DetailsResult,
+    ): List<ChapterSpec> = emptyList()
 
     // ============================== Pages ==============================
 

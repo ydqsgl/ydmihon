@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -123,12 +124,82 @@ internal object AvbebeParser {
     private val IFRAME_SRC = Regex("""iframe[^>]*src=["'](https://play\.52cute\.com/e/[^"']+)["']""", RegexOption.IGNORE_CASE)
     private val SOURCE_SRC = Regex("""<source[^>]*src=["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE)
 
+    /** Hosts that serve a playable clip when embedded; ad widgets are deliberately excluded. */
+    private val PLAYER_HOSTS = listOf("play.52cute.com", "swishsrv.com")
+
+    data class SeriesEpisode(val id: String, val number: Int, val title: String)
+    data class SeriesInfo(
+        val switchUrl: String,
+        val credential: String?,
+        val episodes: List<SeriesEpisode>,
+    )
+
     /**
-     * Returns the embedded player URL for AI-drama posts, which use an iframe instead of the
-     * Flowplayer `data-item`. The iframe page then carries the signed m3u8 in a `<source>` tag.
+     * All embedded players on a details page. AI-drama posts embed one `play.52cute.com/e/<id>`
+     * player whose own page then exposes the full episode list; other posts can carry several
+     * mirrors (`swishsrv.com/e/<id>`), each with its own stream.
      */
-    fun iframeUrl(document: Document): String? =
-        IFRAME_SRC.find(document.toString())?.groupValues?.get(1)
+    fun iframeUrls(document: Document): List<String> {
+        val fromDom = document.select("iframe[src]").mapNotNull { element ->
+            val src = element.attr("abs:src").ifBlank { element.attr("src") }.trim()
+            val host = src.substringAfter("://").substringBefore('/').substringBefore(':')
+            src.takeIf { PLAYER_HOSTS.any { host.equals(it, true) || host.endsWith(".$it", true) } }
+        }
+        if (fromDom.isNotEmpty()) return fromDom.distinct()
+        // Escaped copies in an inline script can still be found when the DOM has no iframe.
+        return listOfNotNull(IFRAME_SRC.find(document.toString())?.groupValues?.get(1))
+    }
+
+    /** Returns the embedded player URL for posts without a Flowplayer `data-item`. */
+    fun iframeUrl(document: Document): String? = iframeUrls(document).firstOrNull()
+
+    /**
+     * Reads the episode list out of the player's `data-series` JSON. The player switches clips by
+     * POSTing `{ credential, video }` to `switch_url`, so repeat that call here to get a fresh
+     * signed playlist for any episode, not just the first one baked into the `<source>` tag.
+     */
+    fun parseSeries(html: String): SeriesInfo? {
+        val document = Jsoup.parse(html)
+        val raw = document.selectFirst("[data-series]")?.attr("data-series")?.trim()
+            ?.takeIf { it.startsWith("{") }
+            ?: return null
+        val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+        val episodes = (root["episodes"] as? JsonArray).orEmpty().mapNotNull { node ->
+            val obj = node as? JsonObject ?: return@mapNotNull null
+            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim() ?: return@mapNotNull null
+            val number = (obj["number"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: return@mapNotNull null
+            val title = (obj["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            SeriesEpisode(id, number, title)
+        }
+        if (episodes.isEmpty()) return null
+        val switch = (root["switch_url"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "/switch"
+        val switchUrl = when {
+            switch.startsWith("http", true) -> switch
+            switch.startsWith("/") -> "https://play.52cute.com$switch"
+            else -> "https://play.52cute.com/$switch"
+        }
+        val credential = (root["credential"] as? JsonPrimitive)?.contentOrNull?.trim()
+        return SeriesInfo(switchUrl, credential, episodes)
+    }
+
+    /** Builds the POST body used by the player to switch to a different episode. */
+    fun switchBody(credential: String?, videoId: String): String {
+        val cred = credential?.takeIf { it.isNotEmpty() }
+        val body = buildList {
+            if (cred != null) add("\"credential\":\"${cred.replace("\"", "\\\"")}\"")
+            add("\"video\":\"${videoId.replace("\"", "\\\"")}\"")
+        }.joinToString(",")
+        return "{$body}"
+    }
+
+    /** Playlist URL from the `/switch` JSON response. */
+    fun playlistFromSwitch(body: String): String? {
+        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+        return (root["playlist"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.startsWith("http", true) }
+    }
 
     /** Reads the signed HLS URL out of the iframe player page. */
     fun streamFromIframe(html: String): String? =

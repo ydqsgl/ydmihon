@@ -7,6 +7,9 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
 
@@ -72,14 +75,41 @@ class Avbebe : VideoSource(
             thumbnailUrl = details.thumbnailUrl,
             dateUpload = 0L,
             chapterName = "视频",
-            chapters = if (streams.size > 1) {
-                streams.mapIndexed { index, _ ->
+            chapters = when {
+                streams.size > 1 -> streams.mapIndexed { index, _ ->
                     ChapterSpec(url = "${manga.url}#v${index + 1}", name = "第${index + 1}集")
                 }
-            } else {
-                emptyList()
+                // Posts with no Flowplayer data often embed two mirrors (e.g. 繁/简) as separate
+                // iframes. They are different streams of the same clip, so label them as lines.
+                AvbebeParser.iframeUrls(document).size > 1 ->
+                    AvbebeParser.iframeUrls(document).mapIndexed { index, _ ->
+                        ChapterSpec(url = "${manga.url}#i${index + 1}", name = "线路${index + 1}")
+                    }
+                else -> emptyList()
             },
         )
+    }
+
+    /**
+     * AI-drama episodes are not in the article HTML: the first episode's iframe page carries a
+     * `data-series` blob with every episode id. Fetch it during the update so the reader gets the
+     * full episode list instead of a single "视频" chapter.
+     */
+    override suspend fun extraChapters(
+        document: Document,
+        manga: SManga,
+        details: DetailsResult,
+    ): List<ChapterSpec> {
+        if (AvbebeParser.streamUrls(document).isNotEmpty()) return emptyList()
+        val iframe = AvbebeParser.iframeUrl(document) ?: return emptyList()
+        val html = runCatching {
+            client.newCall(GET(iframe, requestHeaders())).await().use { it.body.string() }
+        }.getOrNull() ?: return emptyList()
+        val series = AvbebeParser.parseSeries(html) ?: return emptyList()
+        if (series.episodes.size < 2) return emptyList()
+        return series.episodes.map { episode ->
+            ChapterSpec(url = "${manga.url}#e${episode.id}", name = "第${episode.number}集")
+        }
     }
 
     // ============================== Playback ==============================
@@ -90,16 +120,47 @@ class Avbebe : VideoSource(
         val streams = AvbebeParser.streamUrls(document)
         if (streams.size > 1) return streams.getOrNull(episode - 1) ?: streams.first()
 
+        val iframes = AvbebeParser.iframeUrls(document)
+        val iframeIndex = IFRAME_INDEX.find(chapterUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val iframe = iframes.getOrNull(iframeIndex - 1) ?: iframes.firstOrNull()
+
         // AI-drama posts embed a signed player iframe (play.52cute.com/e/<code>) instead of the
         // Flowplayer data-item. The iframe page carries a signed, time-limited m3u8 in a <source>
         // tag, so follow it here; the streamUrlFor shortcut below yields a 404 for these posts.
-        val iframe = AvbebeParser.iframeUrl(document)
         if (!iframe.isNullOrBlank()) {
-            val stream = runCatching {
-                val response = client.newCall(GET(iframe, requestHeaders())).await()
-                response.use { AvbebeParser.streamFromIframe(it.body.string()) }
+            val html = runCatching {
+                client.newCall(GET(iframe, requestHeaders())).await().use { it.body.string() }
             }.getOrNull()
-            if (!stream.isNullOrBlank()) return stream
+            if (!html.isNullOrBlank()) {
+                // Series chapters carry the episode id in #e<id>. Ask the player's own switch
+                // endpoint for that episode, exactly like its "next episode" button does.
+                val episodeId = EPISODE_ID.find(chapterUrl)?.groupValues?.get(1)
+                if (!episodeId.isNullOrBlank()) {
+                    val series = AvbebeParser.parseSeries(html)
+                    if (series != null && series.episodes.any { it.id == episodeId }) {
+                        val request = Request.Builder()
+                            .url(series.switchUrl)
+                            .post(AvbebeParser.switchBody(series.credential, episodeId).toRequestBody(JSON_TYPE))
+                            .headers(
+                                requestHeaders().newBuilder()
+                                    .set("Content-Type", "application/json")
+                                    .set("Accept", "application/json, text/plain, */*")
+                                    .set("Origin", "https://play.52cute.com")
+                                    .set("Referer", iframe)
+                                    .build(),
+                            )
+                            .build()
+                        val playlist = runCatching {
+                            client.newCall(request).await().use { response ->
+                                response.takeIf { it.isSuccessful }
+                                    ?.let { AvbebeParser.playlistFromSwitch(it.body.string()) }
+                            }
+                        }.getOrNull()
+                        if (!playlist.isNullOrBlank()) return playlist
+                    }
+                }
+                AvbebeParser.streamFromIframe(html)?.takeIf { it.isNotBlank() }?.let { return it }
+            }
         }
 
         // Ordinary posts: the stream id equals the post id in the URL.
@@ -113,6 +174,9 @@ class Avbebe : VideoSource(
 
     companion object {
         private val CHAPTER_INDEX = Regex("""#v(\d+)$""")
+        private val IFRAME_INDEX = Regex("""#i(\d+)$""")
+        private val EPISODE_ID = Regex("""#e([\w-]+)$""")
+        private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 
         /** Category paths are percent-encoded on the site, so they are stored in that form. */
         private val SLUGS = arrayOf(

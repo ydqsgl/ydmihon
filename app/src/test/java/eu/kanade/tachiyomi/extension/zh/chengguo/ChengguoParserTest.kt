@@ -72,6 +72,18 @@ class ChengguoParserTest {
     }
 
     @Test
+    fun `live detail page reads the object-shaped cover`() {
+        // The 2026-12 payload wraps `cover` in { url, fallback_url, ... }; a plain string read
+        // silently dropped every poster, which is why covers disappeared in the app.
+        val html = requireNotNull(javaClass.classLoader?.getResourceAsStream("live/chengguo_detail.html")) {
+            "missing live detail sample"
+        }.bufferedReader().use { it.readText() }
+        val details = ChengguoParser.parseDetails(Jsoup.parse(html, "https://chengguodj.com/drama/web-1415137495"), ::absolute)
+
+        details.thumbnailUrl shouldBe "https://pic.tukqxb.cn/upload_01/upload/20261204/2026120401094133909.jpeg"
+    }
+
+    @Test
     fun `play page yields the playlist from the nuxt payload`() {
         val stream = ChengguoParser.parseStream(document("play.html"))
 

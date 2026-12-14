@@ -130,7 +130,16 @@ internal object ChengguoParser {
             val slugNode = obj["slug"] ?: return@mapNotNull null
             val coverNode = obj["cover"] ?: return@mapNotNull null
             val slug = resolve(root, slugNode)?.stringOrNull() ?: return@mapNotNull null
-            val cover = resolve(root, coverNode)?.stringOrNull() ?: return@mapNotNull null
+            // The Nuxt payload changed `cover` from a plain URL string to an object with
+            // `url` / `fallback_url` fields. Accept both shapes so old cached pages still work.
+            val resolved = resolve(root, coverNode) ?: return@mapNotNull null
+            val cover = resolved.stringOrNull()
+                ?: (resolved as? JsonObject)?.let { coverObj ->
+                    sequenceOf("url", "fallback_url")
+                        .mapNotNull { key -> coverObj[key]?.let { resolve(root, it)?.stringOrNull() } }
+                        .firstOrNull { it.isNotBlank() }
+                }
+                ?: return@mapNotNull null
             slug to cover
         }.toMap()
     }
