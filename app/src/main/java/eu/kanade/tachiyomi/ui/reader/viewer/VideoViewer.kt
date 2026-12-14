@@ -61,7 +61,7 @@ class VideoViewer(private val activity: ReaderActivity) : Viewer {
 
         LaunchedEffect(errorMessage, videoUrl) {
             val message = errorMessage ?: return@LaunchedEffect
-            if (needsCfCheck && !cfCheckOpened.value && message.contains("HTTP")) {
+            if (needsCfCheck && !cfCheckOpened.value) {
                 cfCheckOpened.value = true
                 activity.openChapterInWebView()
                 errorMessage = null

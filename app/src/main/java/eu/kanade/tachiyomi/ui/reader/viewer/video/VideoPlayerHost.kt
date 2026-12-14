@@ -31,9 +31,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import kotlinx.coroutines.delay
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -78,6 +83,31 @@ fun VideoPlayerHost(
     val currentClipUrl = remember { mutableStateOf(videoUrl) }
     androidx.compose.runtime.SideEffect { currentClipUrl.value = videoUrl }
 
+    // 短剧one's DNS is poisoned to 127.0.0.1 on some networks. The source's OkHttp client is
+    // pinned, but ExoPlayer used its own HttpURLConnection and still failed to even connect.
+    // Route only this zone through a pinned OkHttp client that shares the app's cookie jar, so
+    // redirects to cdn.duanju.one carry the cf_clearance obtained in the built-in browser.
+    val pinnedClient = remember(videoUrl) {
+        val host = videoUrl?.toHttpUrlOrNull()?.host.orEmpty()
+        if (host.equals("duanju.one", true) || host.endsWith(".duanju.one", true)) {
+            OkHttpClient.Builder()
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        if (hostname.equals("duanju.one", true) || hostname.endsWith(".duanju.one", true)) {
+                            DUANJU_IPS.map(InetAddress::getByName)
+                        } else {
+                            Dns.SYSTEM.lookup(hostname)
+                        }
+                })
+                .cookieJar(AndroidCookieJar())
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
+        } else {
+            null
+        }
+    }
+
     val player = remember(context) {
         val dataSourceFactory = DynamicHeaderDataSourceFactory(
             headersProvider = {
@@ -94,6 +124,7 @@ fun VideoPlayerHost(
                 }
             },
             userAgent = USER_AGENT,
+            client = pinnedClient,
         )
 
         ExoPlayer.Builder(context)
@@ -475,6 +506,8 @@ private const val MIN_LOCK_TRAVEL_PX = 8f
 private const val MIN_SEEK_SWEEP_MS = 30_000f
 private const val MAX_SEEK_SWEEP_MS = 300_000f
 private const val FALLBACK_SEEK_SWEEP_MS = 120_000f
+
+private val DUANJU_IPS = listOf("104.26.7.51", "172.67.69.34", "104.26.6.51")
 
 private const val USER_AGENT =
     "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
