@@ -1,7 +1,14 @@
 package eu.kanade.tachiyomi.network.interceptor
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -36,7 +43,7 @@ import kotlin.concurrent.write
 class CloudflareInterceptor(
     private val context: Context,
     private val cookieManager: AndroidCookieJar,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     defaultUserAgentProvider: () -> String,
 ) : WebViewInterceptor(context, scope, defaultUserAgentProvider) {
 
@@ -120,13 +127,14 @@ class CloudflareInterceptor(
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)
+        val interactiveLaunched = AtomicBoolean(false)
+        val bypassed = AtomicBoolean(false)
 
         var webview: WebView? = null
         var listenerScriptHandler: ScriptHandler? = null
         val useIsolatedWorld = WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
 
         var challengeFound = false
-        var cloudflareBypassed = false
         var challengeFailed = false
         var isWebViewOutdated = false
         var isRenderProcessGone = false
@@ -147,8 +155,31 @@ class CloudflareInterceptor(
 
             fun onChallengeEvent(event: String) {
                 when (event) {
-                    // The challenge cannot be solved non-interactively, abort.
-                    "interactiveBegin" -> latch.countDown()
+                    // A Turnstile / managed challenge that needs a human tap cannot be solved by the
+                    // hidden WebView. Launch the visible in-app browser (same UA, shared CookieManager)
+                    // so the user can complete it, then pick up the fresh cf_clearance cookie on retry.
+                    "interactiveBegin" -> {
+                        if (interactiveLaunched.compareAndSet(false, true)) {
+                            val browser = Intent()
+                                .setComponent(ComponentName(context, VISIBLE_BROWSER_CLASS))
+                                .putExtra("url_key", challengeUrl)
+                                .putExtra("user_agent_key", originalRequest.header("User-Agent"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            runCatching { context.startActivity(browser) }
+                            scope.launch(Dispatchers.IO) {
+                                repeat(360) { // up to 180s for the user to finish the challenge
+                                    if (isCleared(originalRequest.url, originalClearance)) {
+                                        bypassed.set(true)
+                                        latch.countDown()
+                                        return@launch
+                                    }
+                                    if (latch.count == 0L) return@launch
+                                    delay(500)
+                                }
+                                latch.countDown()
+                            }
+                        }
+                    }
                     "fail" -> {
                         challengeFailed = true
                         latch.countDown()
@@ -184,7 +215,7 @@ class CloudflareInterceptor(
             webview.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
                     if (!challengeFailed && isCleared(originalRequest.url, originalClearance)) {
-                        cloudflareBypassed = true
+                        bypassed.set(true)
                         latch.countDown()
                     }
 
@@ -229,11 +260,19 @@ class CloudflareInterceptor(
             webview.loadUrl(challengeUrl, headers)
         }
 
-        latch.awaitFor30Seconds()
+        // Non-interactive challenges solve on their own within 30s; an interactive one waits for
+        // the user in the visible browser (bounded by the 180s polling loop above).
+        val start = System.currentTimeMillis()
+        while (latch.count > 0L) {
+            val elapsed = System.currentTimeMillis() - start
+            val limit = if (interactiveLaunched.get()) 180_000L else 30_000L
+            if (elapsed >= limit) break
+            latch.await(minOf(1000L, limit - elapsed), TimeUnit.MILLISECONDS)
+        }
 
         executor.execute {
             // Only destroy can be called on a WebView whose renderer is gone
-            if (!cloudflareBypassed && !isRenderProcessGone) {
+            if (!bypassed.get() && !isRenderProcessGone) {
                 isWebViewOutdated = webview?.isOutdated() == true
             }
 
@@ -255,8 +294,13 @@ class CloudflareInterceptor(
             }
         }
 
+        // The visible browser may have solved the challenge just as the wait loop ended.
+        if (!bypassed.get() && isCleared(originalRequest.url, originalClearance)) {
+            bypassed.set(true)
+        }
+
         // Throw exception if we failed to bypass Cloudflare
-        if (!cloudflareBypassed) {
+        if (!bypassed.get()) {
             // A clearance from a failed challenge would only be rejected again
             cookieManager.remove(originalRequest.url, COOKIE_NAMES, 0)
             // Prompt user to update WebView if it seems too outdated
@@ -273,6 +317,8 @@ class CloudflareInterceptor(
 private fun HttpUrl.origin(): String {
     return if (port == HttpUrl.defaultPort(scheme)) "$scheme://$host" else "$scheme://$host:$port"
 }
+
+private const val VISIBLE_BROWSER_CLASS = "eu.kanade.tachiyomi.ui.webview.WebViewActivity"
 
 private val SERVER_CHECK = arrayOf("cloudflare-nginx", "cloudflare")
 private val COOKIE_NAMES = listOf("cf_clearance")

@@ -5,7 +5,10 @@ import eu.kanade.tachiyomi.extension.zh.common.VideoSource
 import eu.kanade.tachiyomi.extension.zh.common.VideoUnavailableException
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
+import java.net.InetAddress
 import java.net.URLEncoder
 
 /**
@@ -26,6 +29,24 @@ class Cg57 : VideoSource(
     override val name = "57吃瓜"
     override val lang = "zh"
     override val supportsLatest = true
+
+    /**
+     * Some networks resolve these Cloudflare-fronted mirrors to dead IPs (or nothing at all), so
+     * pin the A records returned by DNS-over-HTTPS for the known hosts. OkHttp tries them in order,
+     * which also gives a second chance when one Cloudflare edge returns 502.
+     */
+    private val pinnedClient: OkHttpClient by lazy {
+        network.client.newBuilder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val ips = MIRROR_IPS[hostname.lowercase()] ?: return Dns.SYSTEM.lookup(hostname)
+                    return ips.map { InetAddress.getByName(it) }
+                }
+            })
+            .build()
+    }
+
+    override val client: OkHttpClient get() = pinnedClient
 
     override fun isListingHtml(html: String): Boolean = Cg57Parser.isListing(html)
 
@@ -130,6 +151,13 @@ class Cg57 : VideoSource(
             "直播擦边",
             "社会事件",
             "明星八卦",
+        )
+
+        /** Real Cloudflare A records from DoH; order puts the observed-healthy edge first. */
+        private val MIRROR_IPS = mapOf(
+            "57cg9.com" to listOf("172.67.131.36", "104.21.3.197"),
+            "57chigua.com" to listOf("104.21.9.4", "172.67.130.202"),
+            "cyuz.101chigua.cc" to listOf("104.21.12.64", "172.67.131.242"),
         )
     }
 }

@@ -26,6 +26,7 @@ import eu.kanade.tachiyomi.extension.zh.pornhub.Pornhub
 import eu.kanade.tachiyomi.extension.zh.missbby.MissBby
 import eu.kanade.tachiyomi.extension.zh.mrds.Mrds
 import eu.kanade.tachiyomi.extension.zh.pinse91.Pinse91
+import eu.kanade.tachiyomi.extension.zh.av01.Av01
 import eu.kanade.tachiyomi.extension.zh.porn91.Porn91
 import eu.kanade.tachiyomi.extension.zh.porna91.Porna91
 import eu.kanade.tachiyomi.extension.zh.sexkbj.Sexkbj
@@ -112,6 +113,7 @@ class AndroidSourceManager(
                         Crdjai(),
                         Dongman91(),
                         Duanju(),
+                        Av01(),
                         Huangdou(),
                         Yeshe(),
                         Ignitedrama(),

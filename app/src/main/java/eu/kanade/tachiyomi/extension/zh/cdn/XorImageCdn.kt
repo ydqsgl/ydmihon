@@ -21,8 +21,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
  */
 object XorImageCdn {
 
-    /** Host that serves ciphertext; every path on it is encrypted. */
-    private const val CDN_HOST = "webimg.rlkfus.cn"
+    /** Hosts that serve ciphertext; every path on them is encrypted. */
+    private val CDN_HOSTS = setOf("webimg.rlkfus.cn", "webimg.ycmqdd.cn")
 
     /** `2019ysapp7527`, the XOR key from `imgDecypt.js`. */
     private val XOR_KEY = "2019ysapp7527".toByteArray(Charsets.UTF_8)
@@ -33,7 +33,7 @@ object XorImageCdn {
     /** True when [url] points at the ciphertext CDN. Exposed for tests. */
     fun isEncryptedUrl(url: String): Boolean {
         val parsed = runCatching { url.toHttpUrl() }.getOrNull() ?: return false
-        return parsed.host.equals(CDN_HOST, ignoreCase = true)
+        return parsed.host.lowercase() in CDN_HOSTS
     }
 
     /** Wraps [base] so every CDN image comes back decrypted. */
@@ -46,7 +46,13 @@ object XorImageCdn {
             val response = chain.proceed(chain.request())
             if (!response.isSuccessful) return response
 
-            if (!isEncryptedUrl(response.request.url.toString())) return response
+            // The CDN 301-redirects to a CloudFront host, so the original request URL carries the
+            // recognizable ciphertext host while response.request.url is the final CloudFront URL.
+            if (!isEncryptedUrl(chain.request().url.toString()) &&
+                !isEncryptedUrl(response.request.url.toString())
+            ) {
+                return response
+            }
 
             // Only ciphertext carries this type; a real image is served as image/*.
             val contentType = response.body.contentType()

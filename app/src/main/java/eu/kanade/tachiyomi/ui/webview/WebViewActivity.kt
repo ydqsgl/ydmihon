@@ -86,11 +86,19 @@ class WebViewActivity : BaseActivity() {
                 return@setComposeContent
             }
 
+            val forcedUserAgent = intent.extras?.getString(USER_AGENT_KEY)
+            val effectiveHeaders = if (forcedUserAgent.isNullOrBlank()) {
+                headers.orEmpty()
+            } else {
+                headers.orEmpty().filterKeys { !it.equals("user-agent", ignoreCase = true) } +
+                    ("user-agent" to forcedUserAgent)
+            }
+
             WebViewScreenContent(
                 onNavigateUp = { finish() },
                 initialTitle = intent.extras?.getString(TITLE_KEY),
                 url = url,
-                headers = headers.orEmpty(),
+                headers = effectiveHeaders,
                 defaultUserAgentProvider = network::defaultUserAgentProvider,
                 onUrlChange = { assistUrl = it },
                 onShare = this::shareWebpage,
@@ -148,6 +156,7 @@ class WebViewActivity : BaseActivity() {
         private const val URL_KEY = "url_key"
         private const val SOURCE_KEY = "source_key"
         private const val TITLE_KEY = "title_key"
+        private const val USER_AGENT_KEY = "user_agent_key"
 
         fun newIntent(context: Context, url: String, sourceId: Long? = null, title: String? = null): Intent {
             return Intent(context, WebViewActivity::class.java).apply {
