@@ -14,7 +14,10 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,6 +26,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.nodes.Document
+import java.net.InetAddress
 import kotlinx.serialization.json.Json
 
 /**
@@ -49,8 +53,19 @@ class Av01 : VideoSource(
 
     private val geoCoverInterceptor = GeoCoverInterceptor()
 
+    /**
+     * Some networks resolve AV01's Cloudflare and R2 hosts to bogus IPs (e.g. Facebook ranges),
+     * so both the API and the cover CDN fail before TLS. Pin the DNS-over-HTTPS A records for
+     * this zone only; all other hosts keep using the system resolver.
+     */
     override val client: OkHttpClient by lazy {
         network.client.newBuilder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val ips = PINNED_IPS[hostname.lowercase()] ?: return Dns.SYSTEM.lookup(hostname)
+                    return ips.map { InetAddress.getByName(it) }
+                }
+            })
             .addInterceptor(geoCoverInterceptor)
             .build()
     }
@@ -200,11 +215,13 @@ class Av01 : VideoSource(
             chain.proceed(geoRequest).use { response ->
                 if (!response.isSuccessful) return null
                 val obj = Av01Parser.json.parseToJsonElement(response.body.string()).jsonObject
-                val ttl = obj["ttl"]?.toString()?.toLongOrNull() ?: 540L
+                // JsonPrimitive.toString() quotes strings; contentOrNull gives the raw value.
+                fun raw(key: String): String? = (obj[key] as? JsonPrimitive)?.contentOrNull
+                val ttl = raw("ttl")?.toLongOrNull() ?: 540L
                 Credentials(
-                    tokenV2 = obj["token_v2"]?.toString().orEmpty(),
-                    expires = obj["expires"]?.toString().orEmpty(),
-                    ip = obj["ip"]?.toString().orEmpty(),
+                    tokenV2 = raw("token_v2").orEmpty(),
+                    expires = raw("expires").orEmpty(),
+                    ip = raw("ip").orEmpty(),
                     expiresAt = System.currentTimeMillis() + (ttl - 60L).coerceAtLeast(60L) * 1000L,
                 )
             }
@@ -225,5 +242,13 @@ class Av01 : VideoSource(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        /** Real Cloudflare A records (DoH) for AV01's API, cover and streaming hosts. */
+        private val PINNED_IPS = mapOf(
+            "www.av01.media" to listOf("104.26.0.108", "172.67.74.133", "104.26.1.108"),
+            "streaming.av01.media" to listOf("104.26.1.108", "172.67.74.133", "104.26.0.108"),
+            "files.iw01.xyz" to listOf("104.26.14.102", "104.26.15.102", "172.67.75.50"),
+            "static.iw01.xyz" to listOf("104.26.14.102", "104.26.15.102", "172.67.75.50"),
+        )
     }
 }

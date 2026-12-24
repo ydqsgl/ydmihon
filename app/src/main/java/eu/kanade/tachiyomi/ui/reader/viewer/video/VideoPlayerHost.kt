@@ -83,21 +83,25 @@ fun VideoPlayerHost(
     val currentClipUrl = remember { mutableStateOf(videoUrl) }
     androidx.compose.runtime.SideEffect { currentClipUrl.value = videoUrl }
 
-    // 短剧one's DNS is poisoned to 127.0.0.1 on some networks. The source's OkHttp client is
-    // pinned, but ExoPlayer used its own HttpURLConnection and still failed to even connect.
-    // Route only this zone through a pinned OkHttp client that shares the app's cookie jar, so
-    // redirects to cdn.duanju.one carry the cf_clearance obtained in the built-in browser.
+    // Some networks poison DNS for these zones (duanju.one -> 127.0.0.1/Facebook ranges,
+    // av01.media & iw01.xyz -> bogus IPs). The source's OkHttp client is pinned, but ExoPlayer's
+    // default HttpURLConnection uses the system resolver and fails to connect. Route these zones
+    // through a pinned OkHttp client that shares the app's cookie jar, so playback redirects carry
+    // any cf_clearance obtained in the built-in browser.
     val pinnedClient = remember(videoUrl) {
         val host = videoUrl?.toHttpUrlOrNull()?.host.orEmpty()
-        if (host.equals("duanju.one", true) || host.endsWith(".duanju.one", true)) {
+        val pinnedIps = PINNED_ZONES.entries.firstOrNull { (suffix, _) ->
+            host.equals(suffix, true) || host.endsWith(".$suffix", true)
+        }?.value
+        if (pinnedIps != null) {
             OkHttpClient.Builder()
                 .dns(object : Dns {
-                    override fun lookup(hostname: String): List<InetAddress> =
-                        if (hostname.equals("duanju.one", true) || hostname.endsWith(".duanju.one", true)) {
-                            DUANJU_IPS.map(InetAddress::getByName)
-                        } else {
-                            Dns.SYSTEM.lookup(hostname)
-                        }
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val ips = PINNED_ZONES.entries.firstOrNull { (suffix, _) ->
+                            hostname.equals(suffix, true) || hostname.endsWith(".$suffix", true)
+                        }?.value
+                        return ips?.map(InetAddress::getByName) ?: Dns.SYSTEM.lookup(hostname)
+                    }
                 })
                 .cookieJar(AndroidCookieJar())
                 .connectTimeout(20, TimeUnit.SECONDS)
@@ -507,7 +511,12 @@ private const val MIN_SEEK_SWEEP_MS = 30_000f
 private const val MAX_SEEK_SWEEP_MS = 300_000f
 private const val FALLBACK_SEEK_SWEEP_MS = 120_000f
 
-private val DUANJU_IPS = listOf("104.26.7.51", "172.67.69.34", "104.26.6.51")
+/** DNS-over-HTTPS A records for zones whose system DNS is poisoned on some networks. */
+private val PINNED_ZONES = mapOf(
+    "duanju.one" to listOf("104.26.7.51", "172.67.69.34", "104.26.6.51"),
+    "av01.media" to listOf("104.26.0.108", "172.67.74.133", "104.26.1.108"),
+    "iw01.xyz" to listOf("104.26.14.102", "104.26.15.102", "172.67.75.50"),
+)
 
 private const val USER_AGENT =
     "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
