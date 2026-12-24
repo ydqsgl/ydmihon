@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.WhileSubscribed
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.firstOrNull
@@ -127,10 +127,13 @@ class BrowseSourceViewModel(
      * Flow of Pager flow tied to [State.listing]
      */
     private val hideInLibraryItems = sourcePreferences.hideInLibraryItems.get()
-    val mangaPagerFlowFlow = state.map { it.source to it.listing }
-        .filter { (source, _) -> source != null }
-        .map { (_, listing) -> listing }
-        .distinctUntilChanged()
+    // Filters are mutable objects edited in place by SourceFilterDialog, so Listing equality can
+    // stay true even after the user applies a new filter. Key the pager on a revision bumped on
+    // every search/listing change instead of relying on Listing.equals.
+    val mangaPagerFlowFlow = state.map { Triple(it.source, it.listing, it.listingRevision) }
+        .filter { (source, _, _) -> source != null }
+        .distinctUntilChangedBy { (source, _, revision) -> source to revision }
+        .map { (_, listing, _) -> listing }
         .map { listing ->
             Pager(PagingConfig(pageSize = 25)) {
                 getRemoteManga(sourceId, listing.query ?: "", listing.filters)
@@ -162,7 +165,7 @@ class BrowseSourceViewModel(
     }
 
     fun setListing(listing: Listing) {
-        state.update { it.copy(listing = listing, toolbarQuery = null) }
+        state.update { it.copy(listing = listing, toolbarQuery = null, listingRevision = it.listingRevision + 1) }
     }
 
     fun setFilters(filters: FilterList) {
@@ -184,6 +187,7 @@ class BrowseSourceViewModel(
                     filters = filters ?: input.filters,
                 ),
                 toolbarQuery = query ?: input.query,
+                listingRevision = it.listingRevision + 1,
             )
         }
     }
@@ -227,6 +231,7 @@ class BrowseSourceViewModel(
                 filters = defaultFilters,
                 listing = listing,
                 toolbarQuery = listing.query,
+                listingRevision = it.listingRevision + 1,
             )
         }
     }
@@ -364,6 +369,7 @@ class BrowseSourceViewModel(
         val filters: FilterList = FilterList(),
         val toolbarQuery: String? = null,
         val dialog: Dialog? = null,
+        val listingRevision: Int = 0,
     ) {
         val isUserQuery get() = listing is Listing.Search && !listing.query.isNullOrEmpty()
     }

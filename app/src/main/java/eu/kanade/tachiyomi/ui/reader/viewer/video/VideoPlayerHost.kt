@@ -27,8 +27,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import eu.kanade.tachiyomi.network.AndroidCookieJar
@@ -133,7 +138,9 @@ fun VideoPlayerHost(
 
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(dataSourceFactory.unwrapPngDisguise(videoUrl.orEmpty())),
+                ChunklessTolerantMediaSourceFactory(
+                    dataSourceFactory.unwrapPngDisguise(videoUrl.orEmpty()),
+                ),
             )
             .build()
     }
@@ -461,6 +468,48 @@ private val SPEED_STEPS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 private fun nextSpeed(current: Float): Float {
     val index = SPEED_STEPS.indexOfFirst { abs(it - current) < 0.01f }
     return if (index == -1) 1f else SPEED_STEPS[(index + 1) % SPEED_STEPS.size]
+}
+
+/**
+ * A [MediaSource.Factory] that disables HLS chunkless preparation for hosts whose master playlist
+ * advertises codecs the actual init segment does not carry.
+ *
+ * AV01's `master.m3u8` declares `CODECS="avc1.64001e,mp4a.40.2"` (video + AAC), but its segment
+ * CDN redirects unauthenticated requests to a video-only promo init segment (no audio track).
+ * With chunkless preparation on, ExoPlayer trusts the master's CODECS, creates an audio sample
+ * queue, and then dies with `SampleQueueMappingException: Unable to bind a sample queue to
+ * TrackGroup with MIME type audio/mp4a-latm`. Waiting for the real init segment to build the track
+ * groups avoids that mismatch. Every other host keeps Media3's default factory unchanged.
+ */
+private class ChunklessTolerantMediaSourceFactory(
+    dataSourceFactory: DataSource.Factory,
+) : MediaSource.Factory {
+    private val default = DefaultMediaSourceFactory(dataSourceFactory)
+    private val strictHls = HlsMediaSource.Factory(dataSourceFactory)
+        .setAllowChunklessPreparation(false)
+
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val host = mediaItem.localConfiguration?.uri?.host.orEmpty()
+        return if (host.equals("av01.media", true) || host.endsWith(".av01.media", true)) {
+            strictHls.createMediaSource(mediaItem)
+        } else {
+            default.createMediaSource(mediaItem)
+        }
+    }
+
+    override fun getSupportedTypes(): IntArray = default.supportedTypes
+
+    override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy): MediaSource.Factory {
+        default.setLoadErrorHandlingPolicy(policy)
+        strictHls.setLoadErrorHandlingPolicy(policy)
+        return this
+    }
+
+    override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory {
+        default.setDrmSessionManagerProvider(provider)
+        strictHls.setDrmSessionManagerProvider(provider)
+        return this
+    }
 }
 
 /**

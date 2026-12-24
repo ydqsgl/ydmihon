@@ -129,12 +129,12 @@ class CloudflareInterceptor(
         val latch = CountDownLatch(1)
         val interactiveLaunched = AtomicBoolean(false)
         val bypassed = AtomicBoolean(false)
+        val challengeFound = AtomicBoolean(false)
 
         var webview: WebView? = null
         var listenerScriptHandler: ScriptHandler? = null
         val useIsolatedWorld = WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
 
-        var challengeFound = false
         var challengeFailed = false
         var isWebViewOutdated = false
         var isRenderProcessGone = false
@@ -150,36 +150,39 @@ class CloudflareInterceptor(
         }
         val headers = originalRequest.headers.toWebViewHeaders()
 
+        // A Turnstile / managed challenge that needs a human tap cannot be solved by the hidden
+        // WebView. Launch the visible in-app browser (same UA, shared CookieManager) so the user
+        // can complete it, then pick up the fresh cf_clearance cookie on retry. Triggered both by
+        // the challenge page's "interactiveBegin" event and by a timeout fallback, because some
+        // Cloudflare challenge pages never emit that message.
+        fun launchVisibleBrowser() {
+            if (!interactiveLaunched.compareAndSet(false, true)) return
+            val browser = Intent()
+                .setComponent(ComponentName(context, VISIBLE_BROWSER_CLASS))
+                .putExtra("url_key", challengeUrl)
+                .putExtra("user_agent_key", originalRequest.header("User-Agent"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            runCatching { context.startActivity(browser) }
+            scope.launch(Dispatchers.IO) {
+                repeat(360) { // up to 180s for the user to finish the challenge
+                    if (isCleared(originalRequest.url, originalClearance)) {
+                        bypassed.set(true)
+                        latch.countDown()
+                        return@launch
+                    }
+                    if (latch.count == 0L) return@launch
+                    delay(500)
+                }
+                latch.countDown()
+            }
+        }
+
         executor.execute {
             webview = createWebView(originalRequest)
 
             fun onChallengeEvent(event: String) {
                 when (event) {
-                    // A Turnstile / managed challenge that needs a human tap cannot be solved by the
-                    // hidden WebView. Launch the visible in-app browser (same UA, shared CookieManager)
-                    // so the user can complete it, then pick up the fresh cf_clearance cookie on retry.
-                    "interactiveBegin" -> {
-                        if (interactiveLaunched.compareAndSet(false, true)) {
-                            val browser = Intent()
-                                .setComponent(ComponentName(context, VISIBLE_BROWSER_CLASS))
-                                .putExtra("url_key", challengeUrl)
-                                .putExtra("user_agent_key", originalRequest.header("User-Agent"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                            runCatching { context.startActivity(browser) }
-                            scope.launch(Dispatchers.IO) {
-                                repeat(360) { // up to 180s for the user to finish the challenge
-                                    if (isCleared(originalRequest.url, originalClearance)) {
-                                        bypassed.set(true)
-                                        latch.countDown()
-                                        return@launch
-                                    }
-                                    if (latch.count == 0L) return@launch
-                                    delay(500)
-                                }
-                                latch.countDown()
-                            }
-                        }
-                    }
+                    "interactiveBegin" -> launchVisibleBrowser()
                     "fail" -> {
                         challengeFailed = true
                         latch.countDown()
@@ -220,7 +223,7 @@ class CloudflareInterceptor(
                     }
 
                     if (url == challengeUrl) {
-                        if (!challengeFound) {
+                        if (!challengeFound.get()) {
                             // The first request didn't return the challenge, abort.
                             latch.countDown()
                         } else if (!useIsolatedWorld) {
@@ -237,7 +240,7 @@ class CloudflareInterceptor(
                     if (request?.isForMainFrame == true) {
                         if (errorResponse?.responseHeaders["cf-mitigated"] == "challenge") {
                             // Found the Cloudflare challenge page.
-                            challengeFound = true
+                            challengeFound.set(true)
                         } else {
                             // Unlock thread, the challenge wasn't found.
                             latch.countDown()
@@ -260,11 +263,16 @@ class CloudflareInterceptor(
             webview.loadUrl(challengeUrl, headers)
         }
 
-        // Non-interactive challenges solve on their own within 30s; an interactive one waits for
-        // the user in the visible browser (bounded by the 180s polling loop above).
+        // Non-interactive challenges solve on their own within ~12s. If a challenge was detected
+        // but the hidden WebView hasn't cleared it by then, it's an interactive/managed Turnstile
+        // the user must tap: fall back to the visible browser even if the page never emitted
+        // "interactiveBegin". The visible browser then has up to 180s to be solved.
         val start = System.currentTimeMillis()
         while (latch.count > 0L) {
             val elapsed = System.currentTimeMillis() - start
+            if (!interactiveLaunched.get() && challengeFound.get() && elapsed >= 12_000L) {
+                launchVisibleBrowser()
+            }
             val limit = if (interactiveLaunched.get()) 180_000L else 30_000L
             if (elapsed >= limit) break
             latch.await(minOf(1000L, limit - elapsed), TimeUnit.MILLISECONDS)
